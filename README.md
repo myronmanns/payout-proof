@@ -31,3 +31,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## Notes & limitations
 - Uses standard `secp256k1` Pedersen commitments (`H` derived deterministically via hash-to-curve from `"ReconLab-Pedersen-H-v1"`) and CDS94 Fiat-Shamir Schnorr-OR proofs.
 - Proof size is ~34–45 KB per `(txn, fee)` pair in JSON because it uses 32-bit + 14-bit bit-decomposition proofs for simplicity and zero trusted setup; production scale on large batches would swap in Bulletproofs + binary serialization.
+- **The batch signer is simulated.** The demo generates its own random issuer key and signs its own Merkle root of commitments. No payment processor (Stripe, Adyen, etc.) signs commitments today, so authenticity and completeness hold only if you trust whoever holds that key. Binding to real processor data (for example via zkTLS attestation of the processor's API) is not implemented.
+- **The bank payout is a public input**, not verified against a bank record.
+- **Adversarial fee tests swap honest proofs onto bad numbers.** There is no test that attempts to forge a proof from scratch for a wrong fee; soundness rests on the standard math, not on these tests.
+- Not a new cryptographic primitive, and not independently reviewed. Do not use in production.
