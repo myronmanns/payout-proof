@@ -9,6 +9,7 @@ Without revealing any individual transaction amount, fee, or fee tier, a payment
 3. **Contract fee-rate compliance:**
    - **Single-tier:** Every hidden fee matches a published rate `(bps, fixed_cents)` within ±0.5 cent rounding (`|10000*f - bps*v - 10000*fixed| <= 5000`).
    - **Multi-tier (OR-proof):** Every hidden `(amount, fee)` pair matches *at least one* tier on a published 2-tier rate card (e.g., `1.40% + €0.25` domestic vs. `2.90% + €0.25` international), without revealing which tier each transaction used.
+4. **Batch authenticity & completeness:** An ECDSA-signed Merkle root over `(batch_id, n_txns, C_v_0..n-1, C_f_0..n-1, payout)` prevents omitting, fabricating, or swapping transactions in the settlement batch.
 
 ## Measured benchmarks (single CPU, `secp256k1`)
 - **5-transaction single-tier payout (`140 bps + 25c`):** 172.1 KB JSON, ~137 ms prove / ~146 ms verify

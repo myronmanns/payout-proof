@@ -1,6 +1,6 @@
 """Zero-knowledge proof that hidden transactions and mixed-tier fees sum to a public bank payout."""
 import hashlib, json, secrets, sys, time
-from coincurve import PublicKey
+from coincurve import PrivateKey, PublicKey
 
 # secp256k1 group order q
 Q = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
@@ -378,6 +378,46 @@ def verify_payout_multitier(proof: dict, ctx: bytes = b"mtier") -> bool:
         return False
 
 
+def batch_merkle_root(batch_id: str, pos_cs: list[str], fee_cs: list[str]) -> bytes:
+    """Compute SHA-256 Merkle root over all (index, C_v, C_f) leaves in the settlement batch."""
+    assert len(pos_cs) == len(fee_cs) and len(pos_cs) > 0
+    nodes = [
+        hashlib.sha256(f"{batch_id}|{i}|{cv}|{cf}".encode()).digest()
+        for i, (cv, cf) in enumerate(zip(pos_cs, fee_cs))
+    ]
+    while len(nodes) > 1:
+        if len(nodes) % 2 == 1:
+            nodes.append(nodes[-1])
+        nodes = [hashlib.sha256(nodes[i] + nodes[i + 1]).digest() for i in range(0, len(nodes), 2)]
+    return nodes[0]
+
+
+def sign_batch(sk: PrivateKey, batch_id: str, pos_cs: list[str], fee_cs: list[str], payout: int) -> dict:
+    """Issuer/oracle signs (batch_id, n_txns, merkle_root, payout) without seeing plaintext amounts."""
+    root = batch_merkle_root(batch_id, pos_cs, fee_cs)
+    msg = f"{batch_id}|{len(pos_cs)}|{root.hex()}|{payout}".encode()
+    return {"batch_id": batch_id, "n_txns": len(pos_cs), "merkle_root": root.hex(), "sig": sk.sign(msg).hex()}
+
+
+def verify_authenticated_batch(proof: dict, issuer_pk: PublicKey, ctx: bytes = b"mtier") -> bool:
+    """Verify authenticity (issuer signature), completeness (exact Merkle root & count), balance, and 2-tier fees."""
+    try:
+        auth = proof["batch_auth"]
+        pos_cs = [x["C"] for x in proof["pos"]]
+        fee_cs = [x["C"] for x in proof["fees"]]
+        if len(pos_cs) != auth["n_txns"] or len(fee_cs) != auth["n_txns"]:
+            return False
+        root = batch_merkle_root(auth["batch_id"], pos_cs, fee_cs)
+        if root.hex() != auth["merkle_root"]:
+            return False
+        msg = f"{auth['batch_id']}|{auth['n_txns']}|{root.hex()}|{proof['payout']}".encode()
+        if not issuer_pk.verify(bytes.fromhex(auth["sig"]), msg):
+            return False
+        return verify_payout_multitier(proof, ctx)
+    except Exception:
+        return False
+
+
 def main():
     # 1. Adversarial tests
     p_valid = prove_payout([12500, 34000, 8950], [200, 501, 150], 54599)
@@ -413,11 +453,9 @@ def main():
     kb = len(json.dumps(pz).encode()) / 1024
     print(f"Fee-netted + fee-rate proof (5 txns + 5 fees, 140bps+25c): ok={ok}, size={kb:.1f} KB, prove={t_prove:.1f} ms, verify={t_ver:.1f} ms")
 
-    # Fee-rate adversarial tests: overcharge +1 cent and undercharge -1 cent (even when payout sum balances!)
     for delta, label in ((+1, "overcharge +1c"), (-1, "undercharge -1c")):
         bad_fees = list(fees); bad_fees[0] += delta
         bad_net = sum(txns) - sum(bad_fees)
-        # Prove balance with prove_payout, attach honest fee_rate_proofs (or try to cheat) -> must FAIL
         p_cheat = prove_payout(txns, bad_fees, bad_net, ctx=b"payout_fee")
         p_cheat["bps"] = 140; p_cheat["fixed_cents"] = 25
         p_cheat["fee_rate_proofs"] = pz["fee_rate_proofs"]
@@ -437,7 +475,6 @@ def main():
     mkb = len(json.dumps(pm).encode()) / 1024
     print(f"Multi-tier OR-proof (5 txns, 2 tiers): ok={mok}, size={mkb:.1f} KB, prove={t_mp:.1f} ms, verify={t_mv:.1f} ms")
 
-    # Unauthorized tier adversarial test (200bps+25c, matches neither tier, balanced payout sum)
     bad_mt_fees = list(mt_fees); bad_mt_fees[0] = round(0.020 * mt_txns[0]) + 25
     bad_mt_net = sum(mt_txns) - sum(bad_mt_fees)
     p_mt_cheat = prove_payout(mt_txns, bad_mt_fees, bad_mt_net, ctx=b"mtier")
@@ -445,6 +482,26 @@ def main():
     assert not verify_payout_multitier(p_mt_cheat), "Unauthorized fee tier accepted!"
     print("Adversarial test (unauthorized fee tier): 1/1 REJECTED as expected.")
 
+    # 3. Authenticated Merkle-batch completeness + authenticity layer
+    issuer_sk = PrivateKey()
+    pm["batch_auth"] = sign_batch(issuer_sk, "batch-2026-12-07", [x["C"] for x in pm["pos"]], [x["C"] for x in pm["fees"]], mt_net)
+    assert verify_authenticated_batch(pm, issuer_sk.public_key), "Authenticated batch failed!"
+
+    # Attack: omit 1 transaction (completeness failure)
+    p_omit = json.loads(json.dumps(pm))
+    p_omit["pos"].pop(); p_omit["fees"].pop(); p_omit["or_proofs"].pop()
+    assert not verify_authenticated_batch(p_omit, issuer_sk.public_key), "Omitted txn accepted!"
+
+    # Attack: fabricate/swap 1 transaction in the batch
+    p_fab = prove_payout_multitier([10000, 12900, 2450, 8900, 15000],
+                                   [round(0.014 * 10000) + 25] + mt_fees[1:],
+                                   mt_net + (10000 - 4999) - (round(0.014 * 10000) - round(0.014 * 4999)), tiers)
+    p_fab["batch_auth"] = pm["batch_auth"]
+    assert not verify_authenticated_batch(p_fab, issuer_sk.public_key), "Fabricated txn accepted!"
+
+    # Attack: wrong issuer key
+    assert not verify_authenticated_batch(pm, PrivateKey().public_key), "Wrong issuer key accepted!"
+    print("Authenticated batch + completeness tests: PASS (3/3 attacks REJECTED).")
 
 
 if __name__ == "__main__":
