@@ -51,52 +51,6 @@ def challenge(*items: bytes) -> int:
     return int.from_bytes(h, "big") % Q
 
 
-def prove_bit(b: int, r: int, C_bit: PublicKey, ctx: bytes) -> dict:
-    """Fiat-Shamir Schnorr OR-proof that C_bit commits to 0 or 1."""
-    assert b in (0, 1)
-    k = secrets.randbelow(Q - 1) + 1
-    sim_c = secrets.randbelow(Q)
-    sim_z = secrets.randbelow(Q - 1) + 1
-    C_bytes = C_bit.format(compressed=True)
-
-    if b == 0:
-        # Real proof for b=0 (C_bit = r*H), simulated for b=1 (C1 = C_bit - G)
-        A0 = mul_point(H, k)
-        C1 = add_points(C_bit, neg_point(G))
-        A1 = add_points(mul_point(H, sim_z), neg_point(mul_point(C1, sim_c)))
-        c = challenge(ctx, C_bytes, A0.format(True), A1.format(True))
-        c0 = (c - sim_c) % Q
-        c1 = sim_c
-        z0 = (k + c0 * r) % Q
-        z1 = sim_z
-    else:
-        # Simulated for b=0 (C0 = C_bit), real proof for b=1 (C_bit - G = r*H)
-        A0 = add_points(mul_point(H, sim_z), neg_point(mul_point(C_bit, sim_c)))
-        A1 = mul_point(H, k)
-        c = challenge(ctx, C_bytes, A0.format(True), A1.format(True))
-        c0 = sim_c
-        c1 = (c - sim_c) % Q
-        z0 = sim_z
-        z1 = (k + c1 * r) % Q
-
-    return {"C": C_bytes.hex(), "c0": hex(c0), "z0": hex(z0), "z1": hex(z1)}
-
-
-def verify_bit(proof: dict, ctx: bytes) -> bool:
-    C_bit = PublicKey(bytes.fromhex(proof["C"]))
-    c0 = int(proof["c0"], 16)
-    z0 = int(proof["z0"], 16)
-    z1 = int(proof["z1"], 16)
-
-    # Recompute A0 = z0*H - c0*C_bit
-    t0 = mul_point(H, z0)
-    A0 = t0 if c0 == 0 else add_points(t0, neg_point(mul_point(C_bit, c0)))
-    # First compute c from (A0, A1)? Wait: standard OR-proof transmits c0, c1? No, we need c1 = c - c0,
-    # so we need A1 to compute c! Therefore standard OR-proof transmits (A0, A1, c0, z0, z1) OR (c0, c1, z0, z1)!
-    # Let's include c1 in proof so A0 and A1 are both reconstructed cleanly and c == (c0 + c1) % Q is checked!
-    return False  # replaced below
-
-
 # Clean CDS94 OR-proof transmitting (c0, c1, z0, z1) so verifier reconstructs A0, A1 and checks c0 + c1 == H(...)
 def prove_bit(b: int, r: int, C_bit: PublicKey, ctx: bytes) -> dict:
     assert b in (0, 1)
